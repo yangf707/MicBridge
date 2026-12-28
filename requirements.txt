@@ -1,0 +1,7 @@
+aiohttp>=3.9.0
+cryptography>=42.0.0
+sounddevice>=0.4.6
+numpy>=1.26.0
+qrcode>=7.4.2
+Pillow>=10.0.0
+PyQt5>=5.15.10

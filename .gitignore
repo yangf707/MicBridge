@@ -1,0 +1,25 @@
+# Python / build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+*.exe
+*.spec.bak
+
+# Versioned local build archives & downloaded 3rd-party drivers (distributed via Releases)
+1.1/
+1.2/
+drivers/
+tools/
+
+# Local runtime state / certificates / IDE
+.micbridge/
+*.pem
+*.crt
+*.key
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
