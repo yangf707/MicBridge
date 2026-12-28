@@ -45,6 +45,9 @@
       </div>
 
       <div class="alert hidden" id="alertBanner"></div>
+      <div class="alert warn hidden" id="iosHintBanner">
+        iOS 提示：请保持本页面在前台亮屏，锁屏或切到后台系统会暂停麦克风采集。
+      </div>
 
       <div class="action-group">
         <button class="btn circle-btn start" id="toggleStreamBtn" aria-label="开始或停止传输">
@@ -54,9 +57,20 @@
           <span id="toggleStreamText">开始传输</span>
         </button>
 
-        <button class="btn mute-btn" id="muteBtn" disabled>
-          <span id="muteBtnText">静音</span>
-        </button>
+        <div class="sub-actions">
+          <button class="btn mute-btn" id="muteBtn" disabled>
+            <span id="muteBtnText">静音</span>
+          </button>
+          <button class="btn revoke-btn" id="revokeBtn" disabled title="断开并作废当前配对码">
+            销毁配对
+          </button>
+        </div>
+      </div>
+
+      <div class="preset-bar">
+        <button class="btn preset-btn active" data-preset="call">通话清晰</button>
+        <button class="btn preset-btn" data-preset="raw">原声 / 唱歌</button>
+        <button class="btn preset-btn" data-preset="far">远距拾音</button>
       </div>
 
       <div class="stats-grid">
@@ -95,11 +109,11 @@
       <div class="setting-row">
         <div>
           <div class="setting-title">自动增益 (AGC)</div>
-          <div class="setting-desc">自动拉平说话音量</div>
+          <div class="setting-desc">自动拉平远近说话音量</div>
         </div>
         <input type="checkbox" class="toggle" id="optAgc" />
       </div>
-      <p class="tiny-note">修改采集设置后，如果正在传输将自动重启麦克风流。</p>
+      <p class="tiny-note">修改采集设置或切换预设后，如正在传输会自动应用新配置。</p>
     </details>
 
     <footer class="footer">

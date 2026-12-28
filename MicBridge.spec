@@ -1,5 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+
+ver_name = os.environ.get("MICBRIDGE_EXE_NAME", "MicBridge")
+onedir_mode = os.environ.get("MICBRIDGE_ONEDIR", "0") == "1"
 
 datas = [("src/web", "src/web")]
 datas += collect_data_files("_sounddevice_data")
@@ -60,26 +64,59 @@ a = Analysis(
     noarchive=False,
 )
 
+# Trim large unused Qt software rasterizer / compiler DLLs if pulled transitively
+_SKIP_DLL_NAMES = {"opengl32sw.dll"}
+a.binaries = [b for b in a.binaries if os.path.basename(b[0]).lower() not in _SKIP_DLL_NAMES]
+
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="MicBridge",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon="assets/micbridge.ico",
-)
+if onedir_mode:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name=ver_name,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon="assets/micbridge.ico",
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name=ver_name,
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name=ver_name,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon="assets/micbridge.ico",
+    )

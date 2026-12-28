@@ -1,8 +1,13 @@
 (() => {
   const qs = new URLSearchParams(window.location.search);
-  let token = qs.get("token") || sessionStorage.getItem("micbridge_token") || "";
-  if (qs.get("token")) {
-    sessionStorage.setItem("micbridge_token", token);
+  const queryToken = qs.get("token");
+  let token = queryToken || sessionStorage.getItem("micbridge_token") || "";
+  if (queryToken) {
+    sessionStorage.setItem("micbridge_token", queryToken);
+    // Remove token from browser URL bar & history immediately
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch {}
   }
 
   const els = {
@@ -18,10 +23,13 @@
     localMeterFill: document.getElementById("localMeterFill"),
     meterDb: document.getElementById("meterDb"),
     alertBanner: document.getElementById("alertBanner"),
+    iosHintBanner: document.getElementById("iosHintBanner"),
     toggleStreamBtn: document.getElementById("toggleStreamBtn"),
     toggleStreamText: document.getElementById("toggleStreamText"),
     muteBtn: document.getElementById("muteBtn"),
     muteBtnText: document.getElementById("muteBtnText"),
+    revokeBtn: document.getElementById("revokeBtn"),
+    presetBtns: Array.from(document.querySelectorAll(".preset-btn")),
     rttVal: document.getElementById("rttVal"),
     bufVal: document.getElementById("bufVal"),
     srVal: document.getElementById("srVal"),
@@ -30,6 +38,10 @@
     optAgc: document.getElementById("optAgc"),
     wakeStatus: document.getElementById("wakeStatus"),
   };
+
+  if (/iPhone|iPad/i.test(navigator.userAgent || "")) {
+    els.iosHintBanner.classList.remove("hidden");
+  }
 
   let ws = null;
   let authed = false;
@@ -45,9 +57,16 @@
   let pingTimer = null;
   let reconnectTimer = null;
   let reconnectDelay = 600;
+  let reconnectFails = 0;
   let lastRtt = null;
   let wakeLock = null;
   let intentionalClose = false;
+
+  const PRESETS = {
+    call: { aec: true, ns: true, agc: false },
+    raw: { aec: false, ns: false, agc: false },
+    far: { aec: true, ns: true, agc: true },
+  };
 
   function detectDeviceName() {
     const ua = navigator.userAgent || "";
@@ -90,6 +109,17 @@
         setStatus("live", "传输中", "正在实时输入到电脑", "请保持此页面在前台以获得最低延迟");
       }
     }
+  }
+
+  function syncPresetHighlight() {
+    const aec = els.optAec.checked;
+    const ns = els.optNs.checked;
+    const agc = els.optAgc.checked;
+    els.presetBtns.forEach((btn) => {
+      const p = PRESETS[btn.dataset.preset];
+      const match = p && p.aec === aec && p.ns === ns && p.agc === agc;
+      btn.classList.toggle("active", !!match);
+    });
   }
 
   function updateMeter(floatSamples) {
@@ -154,6 +184,7 @@
 
     ws.onopen = () => {
       reconnectDelay = 600;
+      reconnectFails = 0;
       startPingLoop();
     };
 
@@ -168,8 +199,10 @@
 
       if (data.type === "auth_ok") {
         authed = true;
+        els.revokeBtn.disabled = false;
         els.pinCard.classList.add("hidden");
         els.pinError.classList.add("hidden");
+        showAlert("");
         sendHello();
         if (wantStream) {
           updateMuteUI();
@@ -178,12 +211,20 @@
         }
       } else if (data.type === "auth_fail" || data.type === "auth_required") {
         authed = false;
+        els.revokeBtn.disabled = true;
         els.pinCard.classList.remove("hidden");
         if (data.reason) {
           els.pinError.textContent = data.reason;
           els.pinError.classList.remove("hidden");
         }
         setStatus("warn", "配对失败", "配对码错误", "请重新输入电脑端显示的 6 位配对码");
+      } else if (data.type === "auth_locked" || data.type === "session_locked") {
+        authed = false;
+        intentionalClose = true;
+        els.revokeBtn.disabled = true;
+        setStatus("warn", "已拦截", "连接被拒绝", data.reason || "请检查电脑端提示");
+        showAlert(data.reason || "连接已被电脑端安全策略拦截");
+        stopCapture();
       } else if (data.type === "state") {
         pcMuted = !!data.muted;
         updateMuteUI();
@@ -210,6 +251,7 @@
 
     ws.onclose = (ev) => {
       authed = false;
+      els.revokeBtn.disabled = true;
       stopPingLoop();
       if (ev.code === 4001) {
         intentionalClose = true;
@@ -219,11 +261,20 @@
       }
       if (ev.code === 4000) {
         intentionalClose = true;
-        setStatus("", "已断开", "电脑端已断开连接", "如需重新连接请刷新页面");
+        setStatus("", "已断开", "连接已销毁/断开", "如需再次使用请重新扫描电脑端二维码");
         stopCapture();
         return;
       }
+      if (ev.code === 4003 || ev.code === 4008) {
+        intentionalClose = true;
+        stopCapture();
+        return;
+      }
+      reconnectFails += 1;
       setStatus("warn", "连接中断", "连接已断开，正在重连...", "请检查 Wi-Fi 或 USB 数据线");
+      if (reconnectFails >= 3) {
+        showAlert("多次重连失败：请确认手机与电脑在同一 Wi-Fi，且电脑端已放行防火墙端口 8443。", "warn");
+      }
       if (!intentionalClose) {
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(connectWS, reconnectDelay);
@@ -231,9 +282,7 @@
       }
     };
 
-    ws.onerror = () => {
-      // onclose handles retry
-    };
+    ws.onerror = () => {};
   }
 
   function startPingLoop() {
@@ -270,9 +319,7 @@
 
   async function releaseWakeLock() {
     if (wakeLock) {
-      try {
-        await wakeLock.release();
-      } catch {}
+      try { await wakeLock.release(); } catch {}
       wakeLock = null;
     }
     els.wakeStatus.textContent = "保持屏幕常亮：待机";
@@ -418,6 +465,33 @@
     updateMuteUI();
   });
 
+  els.revokeBtn.addEventListener("click", async () => {
+    intentionalClose = true;
+    clearTimeout(reconnectTimer);
+    sessionStorage.removeItem("micbridge_token");
+    token = "";
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "revoke" }));
+    }
+    await stopCapture();
+    setStatus("", "已销毁", "已断开并作废配对码", "下次使用请重新扫描电脑端二维码");
+  });
+
+  els.presetBtns.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const p = PRESETS[btn.dataset.preset];
+      if (!p) return;
+      els.optAec.checked = p.aec;
+      els.optNs.checked = p.ns;
+      els.optAgc.checked = p.agc;
+      syncPresetHighlight();
+      if (wantStream) {
+        await stopCapture();
+        await startCapture();
+      }
+    });
+  });
+
   els.pinSubmitBtn.addEventListener("click", () => {
     const val = els.pinInput.value.trim();
     if (!/^\d{6}$/.test(val)) {
@@ -436,6 +510,7 @@
 
   [els.optAec, els.optNs, els.optAgc].forEach((opt) => {
     opt.addEventListener("change", async () => {
+      syncPresetHighlight();
       if (wantStream) {
         await stopCapture();
         await startCapture();
@@ -459,5 +534,6 @@
     showAlert("提示：当前为非安全连接 (HTTP)，手机浏览器将禁用麦克风。请使用 HTTPS 二维码或 Android USB 本地连接。", "warn");
   }
 
+  syncPresetHighlight();
   connectWS();
 })();

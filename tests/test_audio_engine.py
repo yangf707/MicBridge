@@ -70,6 +70,22 @@ class TestAudioEngine(unittest.TestCase):
             self.assertNotIn("声音映射器", dev.name)
             self.assertNotIn("sound mapper", dev.name.lower())
 
+    def test_audition_recording_buffer(self) -> None:
+        engine = AudioEngine()
+        engine.update_dsp_params(noise_reduction="off", hpf_hz=0)
+        ok, _ = engine.start_audition(1.0)
+        self.assertTrue(ok)
+        state, rem, _ = engine.audition_status()
+        self.assertEqual(state, "recording")
+        self.assertGreater(rem, 0.5)
+
+        t = np.arange(24000, dtype=np.float32) / 48000.0
+        tone = (0.2 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+        engine.ingest_float32(tone, 48000)
+        state2, rem2, _ = engine.audition_status()
+        self.assertEqual(state2, "recording")
+        self.assertLess(rem2, 0.6)
+
 
 if __name__ == "__main__":
     unittest.main()

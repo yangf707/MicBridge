@@ -7,19 +7,45 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List
 
 
+def _restrict_dir_acl(path: Path) -> None:
+    if sys.platform != "win32":
+        return
+    marker = path / ".acl_ok"
+    if marker.exists():
+        return
+    user = os.environ.get("USERNAME", "")
+    if not user:
+        return
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F"],
+            capture_output=True,
+            timeout=3,
+            creationflags=creationflags,
+        )
+        if proc.returncode == 0:
+            marker.write_text("1", encoding="utf-8")
+    except Exception:
+        pass
+
+
 def get_app_dir() -> Path:
     custom = os.environ.get("MICBRIDGE_HOME")
     if custom:
         path = Path(custom)
-    else:
-        path = Path.home() / ".micbridge"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    path = Path.home() / ".micbridge"
     path.mkdir(parents=True, exist_ok=True)
+    _restrict_dir_acl(path)
     return path
 
 
@@ -45,6 +71,11 @@ class AppConfig:
     hotkey: str = "Ctrl+Shift+M"
     minimize_to_tray: bool = True
     adb_path: str = ""
+    bind_selected_ip_only: bool = True
+    usb_only_mode: bool = False
+    lock_active_session: bool = True
+    auto_rotate_pin_on_start: bool = True
+    autostart: bool = False
 
     def clamp(self) -> None:
         self.https_port = int(min(max(self.https_port, 1024), 65535))

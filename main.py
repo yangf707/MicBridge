@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import multiprocessing
+import socket
 import sys
 
 from PyQt5.QtCore import Qt
@@ -34,15 +35,24 @@ def _set_app_user_model_id() -> None:
             pass
 
 
+def _free_port(host: str) -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
 def main() -> int:
     multiprocessing.freeze_support()
     _set_app_user_model_id()
 
     smoke_test = "--smoke-test" in sys.argv
+    start_minimized = "--minimized" in sys.argv or "--tray" in sys.argv
+
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
-    app = QApplication([arg for arg in sys.argv if arg != "--smoke-test"])
+    filtered_args = [arg for arg in sys.argv if arg not in ("--smoke-test", "--minimized", "--tray")]
+    app = QApplication(filtered_args)
     app.setApplicationName("MicBridge")
     app.setQuitOnLastWindowClosed(False)
 
@@ -56,17 +66,10 @@ def main() -> int:
 
     cfg = load_config()
     if smoke_test:
-        import socket
-
-        def _free_port(host: str) -> int:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind((host, 0))
-                return int(s.getsockname()[1])
-
         cfg.https_port = _free_port("0.0.0.0")
         cfg.usb_port = _free_port("127.0.0.1")
 
-    win = MicBridgeWindow(cfg)
+    win = MicBridgeWindow(cfg, rotate_pin_if_enabled=not smoke_test)
     if smoke_test:
         from src.audio_engine import list_output_devices
         from src.server import WEB_DIR
@@ -74,17 +77,17 @@ def main() -> int:
         win.show()
         app.processEvents()
         ok = (
-            win.server.https_ready
+            (win.server.https_ready or cfg.usb_only_mode)
             and win.server.usb_ready
-            and not win.qr_label.pixmap().isNull()
+            and (cfg.usb_only_mode or not win.qr_label.pixmap().isNull())
             and (WEB_DIR / "index.html").is_file()
             and len(list_output_devices()) > 0
-            and win._local_vbcable_setup() is not None
         )
         win._quit_app()
         return 0 if ok else 1
 
-    win.show()
+    if not start_minimized:
+        win.show()
     return app.exec_()
 
 

@@ -214,9 +214,16 @@ h1 {
   fill: currentColor;
 }
 
+.sub-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  width: 100%;
+}
+
 .mute-btn {
-  min-width: 160px;
-  padding: 11px 22px;
+  min-width: 136px;
+  padding: 11px 18px;
   border-radius: 999px;
   background: #1e293b;
   border: 1px solid #334155;
@@ -227,6 +234,39 @@ h1 {
   background: rgba(245, 158, 11, 0.2);
   border-color: var(--amber);
   color: #fde68a;
+}
+
+.revoke-btn {
+  padding: 11px 14px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.preset-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.preset-btn {
+  padding: 8px 6px;
+  border-radius: 10px;
+  background: rgba(15, 20, 28, 0.7);
+  border: 1px solid var(--card-border);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.preset-btn.active {
+  background: rgba(20, 184, 166, 0.16);
+  border-color: var(--accent);
+  color: #5eead4;
 }
 
 .btn.primary {

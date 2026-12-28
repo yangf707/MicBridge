@@ -358,6 +358,15 @@ class AudioEngine:
         self._out_peak = 0.0
         self._last_packet_at = 0.0
 
+        self._audition_state = "idle"  # "idle" | "recording" | "playing"
+        self._audition_target_samples = 0
+        self._audition_recorded = 0
+        self._audition_chunks: List[np.ndarray] = []
+        self._audition_started_at = 0.0
+        self._audition_seconds = 3.0
+        self._audition_play_until = 0.0
+        self._audition_error = ""
+
     @property
     def current_device(self) -> Optional[AudioOutputDevice]:
         return self._stream_device
@@ -403,6 +412,95 @@ class AudioEngine:
             self._last_metrics = DSPMetrics()
             self._out_rms = 0.0
             self._out_peak = 0.0
+            if self._audition_state == "recording":
+                self._audition_state = "idle"
+                self._audition_chunks.clear()
+                self._audition_recorded = 0
+
+    def start_audition(self, seconds: float = 3.0) -> Tuple[bool, str]:
+        with self._lock:
+            if self._audition_state != "idle":
+                return False, "试音正在进行中。"
+            secs = min(max(float(seconds), 1.0), 8.0)
+            self._audition_seconds = secs
+            self._audition_target_samples = max(1, int(self._output_rate * secs))
+            self._audition_recorded = 0
+            self._audition_chunks = []
+            self._audition_started_at = time.monotonic()
+            self._audition_error = ""
+            self._audition_state = "recording"
+            return True, f"开始采音试听（{secs:.0f} 秒）"
+
+    def audition_status(self, now: float | None = None) -> Tuple[str, float, str]:
+        if now is None:
+            now = time.monotonic()
+        play_clip: Optional[np.ndarray] = None
+        play_rate = 48000
+        with self._lock:
+            if self._audition_state == "recording":
+                elapsed = now - self._audition_started_at
+                if elapsed >= self._audition_seconds + 1.5:
+                    if self._audition_recorded > int(self._output_rate * 0.25):
+                        play_clip = np.concatenate(self._audition_chunks)
+                        play_rate = self._output_rate
+                        self._audition_chunks.clear()
+                        self._audition_state = "playing"
+                        self._audition_play_until = now + (play_clip.size / max(1, play_rate))
+                    else:
+                        self._audition_chunks.clear()
+                        self._audition_state = "idle"
+                        self._audition_error = "未收到足够的手机音频，请先确保手机已开启「开始传输」。"
+                else:
+                    rem = max(0.0, self._audition_seconds - (self._audition_recorded / max(1, self._output_rate)))
+                    return "recording", rem, ""
+            if self._audition_state == "playing":
+                rem = max(0.0, self._audition_play_until - now)
+                return "playing", rem, ""
+            err = self._audition_error
+            self._audition_error = ""
+            return "idle", 0.0, err
+
+        if play_clip is not None:
+            threading.Thread(
+                target=self._play_audition_clip,
+                args=(play_clip, play_rate),
+                name="MicBridgeAudition",
+                daemon=True,
+            ).start()
+            return "playing", play_clip.size / max(1, play_rate), ""
+        return "idle", 0.0, self._audition_error
+
+    def _play_audition_clip(self, clip: np.ndarray, sample_rate: int) -> None:
+        try:
+            if sd is None or clip.size == 0:
+                return
+            speaker_dev = None
+            devices = list_output_devices()
+            physical = [d for d in devices if d.is_physical_speaker]
+            try:
+                default_out = sd.default.device[1]
+                if default_out is not None and default_out >= 0:
+                    info = sd.query_devices(default_out)
+                    if not is_vb_cable_input(str(info.get("name", ""))):
+                        speaker_dev = int(default_out)
+            except Exception:
+                speaker_dev = None
+
+            if speaker_dev is None and physical:
+                speaker_dev = physical[0].index
+            if speaker_dev is None:
+                self._audition_error = "未找到可用的耳机或扬声器用于回放试音。"
+                return
+
+            stereo = np.column_stack([clip, clip]).astype(np.float32)
+            sd.play(stereo, samplerate=sample_rate, device=speaker_dev, blocking=True)
+        except Exception as exc:
+            self._audition_error = f"试音回放失败：{exc}"
+        finally:
+            with self._lock:
+                self._audition_state = "idle"
+                self._audition_chunks.clear()
+                self._audition_recorded = 0
 
     def start_output(self, device: AudioOutputDevice) -> Tuple[bool, str]:
         self.stop_output()
@@ -503,6 +601,9 @@ class AudioEngine:
         if now is None:
             now = time.monotonic()
 
+        clip_to_play: Optional[np.ndarray] = None
+        clip_rate = self._output_rate
+
         with self._lock:
             self._input_rate = max(8000, int(input_sample_rate))
             self._resampler.configure(self._input_rate, self._output_rate)
@@ -511,7 +612,29 @@ class AudioEngine:
             self._last_metrics = metrics
             self._last_packet_at = now
             self._jitter.push(processed)
-            return metrics
+
+            if self._audition_state == "recording" and processed.size > 0:
+                need = self._audition_target_samples - self._audition_recorded
+                if need > 0:
+                    take = processed[:need].copy()
+                    self._audition_chunks.append(take)
+                    self._audition_recorded += take.size
+                if self._audition_recorded >= self._audition_target_samples:
+                    clip_to_play = np.concatenate(self._audition_chunks)
+                    clip_rate = self._output_rate
+                    self._audition_chunks.clear()
+                    self._audition_state = "playing"
+                    self._audition_play_until = now + (clip_to_play.size / max(1, clip_rate))
+
+        if clip_to_play is not None:
+            threading.Thread(
+                target=self._play_audition_clip,
+                args=(clip_to_play, clip_rate),
+                name="MicBridgeAudition",
+                daemon=True,
+            ).start()
+
+        return metrics
 
     def snapshot(self, now: float | None = None) -> EngineSnapshot:
         if now is None:
