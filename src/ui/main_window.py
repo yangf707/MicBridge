@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import ctypes
 import math
-import platform
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -39,6 +39,12 @@ from ..config import (
     get_app_dir,
     save_config,
 )
+from ..driver_installer import (
+    VBCABLE_PAGE_URL,
+    download_and_prepare_vbcable,
+    find_local_vbcable_setup,
+    verify_authenticode_signature,
+)
 from ..hotkey import HOTKEY_CHOICES, GlobalHotkeyManager
 from ..icons import make_app_icon, make_qr_pixmap
 from ..server import ClientStatus, MicBridgeServer
@@ -57,6 +63,8 @@ _NR_LABELS = {
 class MicBridgeWindow(QMainWindow):
     _status_signal = pyqtSignal(object)
     _log_signal = pyqtSignal(str)
+    _driver_progress_signal = pyqtSignal(str, int, int)
+    _driver_done_signal = pyqtSignal(bool, str)
 
     def __init__(self, cfg: AppConfig) -> None:
         super().__init__()
@@ -64,6 +72,7 @@ class MicBridgeWindow(QMainWindow):
         self._quitting = False
         self._tray_notified_once = False
         self._last_tray_state = ""
+        self._driver_installing = False
 
         self.interfaces: List[NetworkInterface] = detect_local_interfaces()
         self._current_iface: NetworkInterface = self._pick_initial_iface()
@@ -99,6 +108,8 @@ class MicBridgeWindow(QMainWindow):
         self._hotkey = GlobalHotkeyManager(self.toggle_mute)
         self._status_signal.connect(self._on_client_status)
         self._log_signal.connect(self._append_log)
+        self._driver_progress_signal.connect(self._on_driver_progress)
+        self._driver_done_signal.connect(self._on_driver_done)
 
         self._build_ui()
         self._setup_tray()
@@ -619,41 +630,95 @@ class MicBridgeWindow(QMainWindow):
     # ------------------------------------------------------------------ Audio Devices
     @staticmethod
     def _local_vbcable_setup() -> Optional[Path]:
-        is_64 = "64" in platform.machine() or sys.maxsize > 2**32
-        exe_name = "VBCABLE_Setup_x64.exe" if is_64 else "VBCABLE_Setup.exe"
-        roots: List[Path] = []
-        if getattr(sys, "frozen", False):
-            exe_dir = Path(sys.executable).resolve().parent
-            roots.extend([exe_dir, exe_dir.parent])
-            if len(exe_dir.parents) >= 2:
-                roots.append(exe_dir.parents[1])
-            meipass = getattr(sys, "_MEIPASS", None)
-            if meipass:
-                roots.append(Path(meipass))
-        roots.append(Path(__file__).resolve().parents[2])
-        for root in roots:
-            candidate = root / "drivers" / "vbcable" / exe_name
-            if candidate.is_file():
-                return candidate
-        return None
+        return find_local_vbcable_setup(caller_file=Path(__file__))
+
+    def _launch_vbcable_installer(self, setup_exe: Path) -> None:
+        if sys.platform != "win32":
+            QDesktopServices.openUrl(QUrl(VBCABLE_PAGE_URL))
+            return
+        ok_sig, sig_msg = verify_authenticode_signature(setup_exe)
+        if not ok_sig:
+            self._append_log(sig_msg)
+            QMessageBox.warning(self, "驱动签名校验失败", f"{sig_msg}\n\n请改用官网手动下载。")
+            QDesktopServices.openUrl(QUrl(VBCABLE_PAGE_URL))
+            return
+        res = ctypes.windll.shell32.ShellExecuteW(
+            None,
+            "runas",
+            str(setup_exe),
+            None,
+            str(setup_exe.parent),
+            1,
+        )
+        if res > 32:
+            self._append_log(f"已启动 {setup_exe.name}，请在安装窗口点击 Install Driver，装完重启电脑。")
+            QMessageBox.information(
+                self,
+                "即将完成驱动安装",
+                "已打开 VB-Cable 安装程序：\n\n"
+                "1. 在弹出的安装窗口中点击「Install Driver」\n"
+                "2. 安装完成后请重启一次电脑\n"
+                "3. 重启后打开 MicBridge 即可直接作为系统麦克风使用",
+            )
+        else:
+            self._append_log("用户取消了驱动安装管理员授权。")
 
     def _install_or_download_vbcable(self) -> None:
-        setup_exe = self._local_vbcable_setup()
-        if setup_exe is not None and sys.platform == "win32":
-            res = ctypes.windll.shell32.ShellExecuteW(
-                None,
-                "runas",
-                str(setup_exe),
-                None,
-                str(setup_exe.parent),
-                1,
-            )
-            if res > 32:
-                self._append_log(f"已启动 {setup_exe.name}，安装后请重启电脑并点击刷新。")
-            else:
-                self._append_log("用户取消了驱动安装弹窗。")
+        if self._driver_installing:
             return
-        QDesktopServices.openUrl(QUrl("https://vb-audio.com/Cable/"))
+        setup_exe = self._local_vbcable_setup()
+        if setup_exe is not None:
+            ok_sig, _ = verify_authenticode_signature(setup_exe)
+            if ok_sig:
+                self._launch_vbcable_installer(setup_exe)
+                return
+
+        self._driver_installing = True
+        self.install_driver_btn.setEnabled(False)
+        self.install_driver_btn.setText("准备下载...")
+        self.mic_status_btn.setEnabled(False)
+        self.mic_status_btn.setText("正在下载驱动...")
+        self._append_log("开始从 VB-Audio 官网下载 VB-Cable 驱动包...")
+
+        def _worker() -> None:
+            try:
+                exe = download_and_prepare_vbcable(
+                    on_progress=lambda stage, cur, tot: self._driver_progress_signal.emit(stage, cur, tot)
+                )
+                self._driver_done_signal.emit(True, str(exe))
+            except Exception as exc:
+                self._driver_done_signal.emit(False, str(exc))
+
+        threading.Thread(target=_worker, name="VBCableDownloader", daemon=True).start()
+
+    def _on_driver_progress(self, stage: str, cur: int, tot: int) -> None:
+        if tot > 0 and cur < tot:
+            pct = int(cur * 100 / tot)
+            self.install_driver_btn.setText(f"下载中 {pct}%")
+            self.driver_warn_text.setText(f"{stage} ({cur / 1048576:.1f} / {tot / 1048576:.1f} MB)")
+        else:
+            self.install_driver_btn.setText("准备中...")
+            self.driver_warn_text.setText(stage)
+
+    def _on_driver_done(self, ok: bool, payload: str) -> None:
+        self._driver_installing = False
+        self.install_driver_btn.setEnabled(True)
+        self.mic_status_btn.setEnabled(True)
+        self.refresh_audio_devices()
+        if ok:
+            self._append_log("VB-Cable 官方驱动下载并校验完成。")
+            self._launch_vbcable_installer(Path(payload))
+        else:
+            self._append_log(f"VB-Cable 自动下载失败：{payload}")
+            choice = QMessageBox.question(
+                self,
+                "自动下载失败",
+                f"无法自动下载 VB-Cable 官方驱动：\n{payload}\n\n是否改用浏览器打开官网手动下载？",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if choice == QMessageBox.Yes:
+                QDesktopServices.openUrl(QUrl(VBCABLE_PAGE_URL))
 
     def selectable_audio_devices(self) -> List[AudioOutputDevice]:
         has_vb = any(d.is_vb_cable for d in self._devices)
@@ -678,14 +743,13 @@ class MicBridgeWindow(QMainWindow):
         self.mic_status_btn.style().polish(self.mic_status_btn)
         if has_vb:
             self.mic_status_btn.setText("● 虚拟麦克风就绪")
-        else:
+        elif not self._driver_installing:
             self.mic_status_btn.setText("⚠ 安装虚拟麦克风")
+            self.install_driver_btn.setText("一键安装驱动")
             if setup_exe is not None:
                 self.driver_warn_text.setText("未检测到虚拟麦克风驱动。点击右侧安装（装完需重启一次电脑），之后点刷新即可。")
-                self.install_driver_btn.setText("一键安装驱动")
             else:
-                self.driver_warn_text.setText("未检测到 VB-Cable 虚拟声卡驱动，请先下载安装并重启电脑。")
-                self.install_driver_btn.setText("下载驱动")
+                self.driver_warn_text.setText("未检测到虚拟麦克风驱动。点击右侧将自动从官网下载并安装（装完需重启电脑）。")
 
         selectable = self.selectable_audio_devices()
         if not selectable:

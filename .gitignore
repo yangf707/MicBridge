@@ -6,11 +6,16 @@ __pycache__/
 build/
 dist/
 *.exe
+*.zip
 *.spec.bak
 
 # Versioned local build archives & downloaded 3rd-party drivers (distributed via Releases)
+/MicBridge/
+MicBridge1.*/
 1.1/
 1.2/
+1.3/
+1.4/
 drivers/
 tools/
 

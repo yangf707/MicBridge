@@ -79,7 +79,6 @@ def main() -> int:
             and not win.qr_label.pixmap().isNull()
             and (WEB_DIR / "index.html").is_file()
             and len(list_output_devices()) > 0
-            and win._local_vbcable_setup() is not None
         )
         win._quit_app()
         return 0 if ok else 1
